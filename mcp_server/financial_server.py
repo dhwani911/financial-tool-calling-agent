@@ -4,7 +4,6 @@ from pathlib import Path
 # Add the project root to Python's import path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
-print(f"Project root added to sys.path: {PROJECT_ROOT}")
 
 from mcp.server import MCPServer
 from app.tools import calculate_roi as calculate_roi_function, calculate_profit as calculate_profit_function, calculate_compound_interest as calculate_compound_interest_function
