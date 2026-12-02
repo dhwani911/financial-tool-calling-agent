@@ -70,4 +70,4 @@ def calculate_compound_interest(principal:float, annual_rate:float, years:int) -
 	if not math.isfinite(amount):
 		raise ValueError("Compound-interest calculation produced an invalid result.")
 		
-	return amount
+	return round(amount, 2)
