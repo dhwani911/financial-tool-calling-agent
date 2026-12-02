@@ -2,6 +2,8 @@ import anyio
 import shutil
 from pathlib import Path
 from mcp import Client, StdioServerParameters
+from pydantic import json
+import json
 
 # Locate the project root directory
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -18,7 +20,25 @@ server_params = StdioServerParameters(
 	cwd=str(PROJECT_ROOT),
 )
 
-async def execute_tool(client, tool_name, arguments):
+
+# Discover available Tools
+async def discover_tools(client):
+	print("\n Discover available tools on the MCP Server...")
+	
+	tool_result = await client.list_tools()
+	
+	available_tools = tool_result.tools
+	
+	print(f"Discovered {len(available_tools)} tools:")
+	
+	for index, tool in enumerate(available_tools, start=1):
+		print(f"{index}. Tool name: {tool.name}")
+		print(f"   Description: {tool.description}")
+		print(f"Input Schema: {tool.input_schema}")
+	return available_tools
+
+
+async def execute_tool(client, available_tools):
 	"""
 	Execute a tool on the MCP server and print the result.
 
@@ -27,30 +47,61 @@ async def execute_tool(client, tool_name, arguments):
 		tool_name (str): The name of the tool to execute.
 		arguments (dict): A dictionary of arguments to pass to the tool.
 	"""
-	print(f"\nExecuting tool: {tool_name}")
-	print(f"Arguments: {arguments}")
+	print("\nSelect a tool to execute:")
 	
-	# send tool call request to the MCP Server
-	result = await client.call_tool(tool_name, arguments)
+	for index, tool in enumerate(available_tools, start=1):
+		print(f"{index}. {tool.name}")
+		
+	try:
+		selection = int(input("Enter the Tool number: "))
+		
+		if selection < 1 or selection > len(available_tools):
+			print("Invalid tool selection")
+			return 
+		
+		selected_tool = available_tools[selection - 1]	
 	
-	# Check whether the server reported a tool error
-	if result.is_error:
-		print("Tool execution failed")		
+		print(f"\nSelected tool: {selected_tool.name}")
+	
+		print("\nInput Schema:")
+		print(json.dumps(selected_tool.input_schema, indent=4))
+		
+		raw_arguments = input("\nEnter the Tool arguments as a JSON string: ")
+		arguments = json.loads(raw_arguments)
+		if not isinstance(arguments, dict):
+			print("Arguments must be a JSON object.")
+			return
+
+		print(f"\nExecuting: {selected_tool.name}")
+		print(f"Arguments: {arguments}")
+
+		# Call the dynamically selected MCP tool
+		result = await client.call_tool(selected_tool.name, arguments)
+
+		# Check whether the server reported a tool error
+		if result.is_error:
+			print("Tool execution failed")		
+			for block in result.content:
+				if hasattr(block, "text"):
+					print(f"Error: {block.text}")
+			return 
+		
+		print("Tool execution succeeded")
+
+		# Print structured output when available
+		if result.structured_content is not None:
+			print("Structured Output: ", result.structured_content)
+			
+		# Print text content returned by the server
 		for block in result.content:
 			if hasattr(block, "text"):
-				print(f"Error: {block.text}")
-		return 
-	
-	print("Tool execution succeeded")
+				print(f"Result: {block.text}")
 
-	# Print structured output when available
-	if result.structured_content is not None:
-		print("Structured Output: ", result.structured_content)
-		
-	# Print text content returned by the server
-	for block in result.content:
-		if hasattr(block, "text"):
-			print(f"Result: {block.text}")
+	except ValueError:
+		print("Invalid selection or JSON input.")
+
+	except Exception as exc:
+		print(f"Unexpected error: {exc}")
 	
 	
 async def main():
@@ -58,29 +109,16 @@ async def main():
 	
 	async with Client(server_params) as client:
 		print("\nConnected Successfully.")
-		
+
 		# Discover available tools
-		result = await client.list_tools()
+		available_tools = await discover_tools(client)
 		
-		print("\nAvailable Tools:")
-		for tool in result.tools:
-			print(f"\nTool name: {tool.name}")
+		if not available_tools:
+			print("No tools are available.")
+			return
 		
-		# Execute the ROI calculation tool
-		await execute_tool(client, "calculate_roi", {"investment": 10000, "profit": 2500})
-		
-		# Execute the Profit calculation tool
-		await execute_tool(client, "calculate_profit", {"revenue": 50000, "cost": 30000})
-		
-		# Execute the Compound Interest calculation tool
-		await execute_tool(client, "calculate_compound_interest", {"principal": 10000, "annual_rate": 5, "years": 3})
-		
-		# Attempt to execute a non-existent tool to demonstrate error handling
-		await execute_tool(
-			client,
-			"unknown_financial_tool",
-			{}
-		)
+		# Allow user to select and execute a tool
+		await execute_tool(client, available_tools)
 		
 if __name__ == "__main__":
 	anyio.run(main)
