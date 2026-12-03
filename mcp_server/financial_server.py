@@ -47,7 +47,7 @@ def calculate_compound_interest(principal: float, annual_rate: float, years: flo
 	
 	Args:
 	principal: The initial amount invested.
-	annual_rate: The annual interest rate (as a decimal).
+	annual_rate: The annual interest rate (as a percentage).
 	years: The time period (in years).
 
 	Returns:

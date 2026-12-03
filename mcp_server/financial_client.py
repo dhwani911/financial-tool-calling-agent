@@ -20,6 +20,77 @@ server_params = StdioServerParameters(
 	cwd=str(PROJECT_ROOT),
 )
 
+# Discover and Read MCP Resources
+async def discover_resources(client):
+	print("\nDiscovering MCP Resources....")
+	
+	resources_result = await client.list_resources()            # List out the available resources on the MCP server
+	available_resources = resources_result.resources
+	if not available_resources:
+		print("No resources are available.")
+		return
+	
+	print(f"\nDiscovered {len(available_resources)} resources:")
+	
+	for index, resource in enumerate(available_resources, start=1):
+		print(f"\n{index}. Resource name: {resource.name}")
+		print(f"URI: {resource.uri}")
+		print(f"Description: {resource.description}")
+
+	# Read the first discovered resource
+	selected_resources = available_resources[0]
+	
+	print(f"\nReading resource: {selected_resources.name}")
+	
+	resource_result = await client.read_resource(selected_resources.uri)        # reads the resource content from the MCP server
+	print("\nResource Content:")
+	for content in resource_result.contents:                                # `resource_result.contents` contains the returned content.
+		if hasattr(content, "text"):
+			print(f"{content.text}")
+			
+			
+# Discover and Retrieve MCP Prompts 
+async def discover_prompts(client):
+	print("\nDiscovering MCP Prompts....")
+	
+	prompts_result = await client.list_prompts()            # List out the available prompts on the MCP server
+	available_prompts = prompts_result.prompts              # `prompts_result.prompts` provides their names and argument definitions.
+	if not available_prompts:
+		print("No prompts are available.")
+		return
+	
+	print(f"\nDiscovered {len(available_prompts)} prompts:")
+	
+	for index, prompt in enumerate(available_prompts, start=1):
+		print(f"\n{index}. Prompt name: {prompt.name}")
+		print(f"Description: {prompt.description}")
+		print(f"Arguments: {prompt.arguments}")
+		
+	# Read the first discovered prompt
+	selected_prompt = available_prompts[0]
+	
+	print(f"\nSelected prompt: {selected_prompt.name}")
+
+	# Provide arguments required by the prompt
+	prompt_arguments = {
+		"calculation_type": "ROI",
+		"result": "25%",
+		"inputs": "Investment: $10,000, Profit: $2,500"
+	}
+	
+	print(f"\nRetriving Prompt....")
+
+	prompt_result = await client.get_prompt(                    # `client.get_prompt` retrieves the selected prompt with the supplied arguments.
+		selected_prompt.name,
+		prompt_arguments
+	)
+	print("\nRetrieved Prompt Messages:")
+	for message in prompt_result.messages:                      # `prompt_result.messages` contains the generated messages.
+		print(f"\nRole: {message.role}")
+		if hasattr(message.content, "text"):
+			print(f"Content: {message.content.text}")
+
+
 
 # Discover available Tools
 async def discover_tools(client):
@@ -112,13 +183,18 @@ async def main():
 
 		# Discover available tools
 		available_tools = await discover_tools(client)
-		
 		if not available_tools:
 			print("No tools are available.")
 			return
-		
+
+		# Discover and read MCP resources
+		await discover_resources(client)
+
+		# Discover and retrieve MCP prompts
+		await discover_prompts(client)
+				
 		# Allow user to select and execute a tool
-		await execute_tool(client, available_tools)
+		#await execute_tool(client, available_tools)
 		
 if __name__ == "__main__":
 	anyio.run(main)
