@@ -133,6 +133,34 @@ async def execute_function_calls(mcp_client, response):
 	return tool_outputs
 		
 
+async def send_tool_outputs_to_openai(previous_response_id, tool_outputs, openai_tools):
+	"""
+	Send the outputs of executed tools back to OpenAI for further processing.
+	"""
+	openai_client = create_openai_client()
+	model = get_openai_model()
+
+	print("\nSending MCP tool outputs back to OpenAI...")
+	
+	response = openai_client.responses.create(
+		model=model,
+		input=tool_outputs,  
+		tools=openai_tools,
+		previous_response_id=previous_response_id,  # Reference the previous response
+		instructions=SYSTEM_INSTRUCTIONS,
+		tool_choice="auto",		
+	)
+	
+	return response
+
+def clean_response(text):
+	"""
+    Remove Markdown formatting from the final response.
+    """
+	text = text.replace("**", "")
+	text = text.replace("__", "")
+	return text
+
 # Connection of MCP + OpenAI Agent to answer financial questions
 async def main():
 	print("Connecting to MCP Server...")
@@ -156,11 +184,30 @@ async def main():
 		
 		# 4. Send question and tools to OpenAI
 		response = send_question_to_openai(question, openai_tools)
+
+		# 5. Continue tool execution until OpenAI does not request any more tool calls
+		max_iterations = 5
 		
-		# 5. Execute requested MCP Tool Calls from OpenAI
-		tool_outputs = await execute_function_calls(mcp_client, response)
-		print("\nPrepared tool outputs for OpenAI:")
-		print(json.dumps(tool_outputs,indent=4))
+		for iteration in range(max_iterations):
+			print(f"\nOrchestration round: {iteration + 1}")
+			
+			# Check whether Openai requested any tool calls
+			function_calls = [item for item in response.output if item.type == "function_call"]
+			
+			# No more tool calls: display final response and exit
+			if not function_calls:
+				print("\nFinal Response:")
+				print(clean_response(response.output_text))
+				return
+			
+			# Execute requested MCP tools.
+			tool_outputs = await execute_function_calls(mcp_client, response)
+			
+			# Send result back to OpenAI for further processing
+			response = await send_tool_outputs_to_openai(response.id, tool_outputs, openai_tools)
+
+		print("\nMaximum orchestration iterations reached.")	
+
 			
 if __name__ == "__main__":
 	anyio.run(main)
