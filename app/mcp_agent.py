@@ -1,13 +1,17 @@
 import json
-from xml.etree.ElementTree import indent
-
 import anyio
 import shutil
 
 from pathlib import Path
-
-from click import argument
 from mcp import Client, StdioServerParameters
+from openai import (
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+    RateLimitError,
+    AuthenticationError,
+    OpenAIError
+)
 
 # Reuse existing OpenAI Configuration to connect OpenAI Agent to MCP Client and finacial assistant system instructions
 from app.openai_client import create_openai_client, get_openai_model
@@ -42,18 +46,39 @@ def send_question_to_openai(question, openai_tools):
 	if not isinstance(question, str) or not question.strip():
 		raise ValueError("Question must be a non-empty string.")
 	
-	# Initializing existing OpenAI client
-	open_ai_client = create_openai_client()
+	try:
+		# Initializing existing OpenAI client
+		open_ai_client = create_openai_client()
+		
+		# Retrive configuration model
+		model = get_openai_model()
 	
-	# Retrive configuration model
-	model = get_openai_model()
+		print("\nSending financial question to OpenAI...")
+		
+		response = open_ai_client.responses.create(model=model, input=question.strip(), tools=openai_tools, instructions=SYSTEM_INSTRUCTIONS, tool_choice="auto")
+		
+		return response
 
-	print("\nSending financial question to OpenAI...")
-	
-	response = open_ai_client.responses.create(model=model, input=question.strip(), tools=openai_tools, instructions=SYSTEM_INSTRUCTIONS, tool_choice="auto")
-	
-	return response
+	except AuthenticationError:
+		print("\nOpenAI authentication failed.")
+		print("Please verify your API key.")
 
+	except RateLimitError:
+		print("\nOpenAI API rate limit exceeded.")
+
+	except APITimeoutError:
+		print("\nOpenAI API request timed out.")
+
+	except APIConnectionError:
+		print("\nUnable to connect to OpenAI.")
+
+	except APIStatusError as error:
+		print(f"\nOpenAI API returned an error: {error.status_code}")
+
+	except OpenAIError as error:
+		print(f"\nOpenAI API error: {error}")
+
+	return None
 
 # Inspect OpenAI Function Calls
 def inspect_openai_response(response):
@@ -73,47 +98,81 @@ def inspect_openai_response(response):
 		arguments = json.loads(function_call.arguments)
 		print("\nArguments:", json.dumps(arguments,indent=4))
 
-async def execute_mcp_tool(mcp_client, function_call):
+async def execute_mcp_tool(mcp_client, function_call, available_tools):
 	"""
 	Execute MCP Tool requested by OpenAI.
 	"""
 	tool_name = function_call.name
-	
-	# Convert OpenAI'S json arguments to Python dictionary
-	arguments = json.loads(function_call.arguments)
 
-	print(f"\nExecuting MCP tool: {tool_name}")
-	print("\nTool arguments:")
-	print(json.dumps(arguments, indent=4))
+	if tool_name not in available_tools:
+		print(f"\nUnknown MCP tool requested: {tool_name}")
 
-	# Execute the requested tool through the MCP client.
-	result = await mcp_client.call_tool(tool_name, arguments)           # call_tool() executes selected tool on the MCPServer.
-	
-	# Check whether MCP reported an execution error
-	if result.is_error:
-		print("\nMCP tool execution failed.")
 		return {
-			"error": "MCP tool execution failed."
+			"error": f"Tool '{tool_name}' is not available."
 		}
 	
-	# Prefer structured output when available
-	if result.structured_content is not None:
-		tool_result = result.structured_content                         # `structured_content` is a structured representation of the tool's output, if available.
-	else:
-		# Otherwise, extract text from the MCP response.
-		tool_result = [
-			content.text
-			for content in result.content
-			if hasattr(content, "text")
-		]
-
-	print("\nMCP tool result:")
-	print(json.dumps(tool_result, indent=4, default=str))
+	try:
+		# Convert OpenAI'S json arguments to Python dictionary
+		arguments = json.loads(function_call.arguments)
+		if not isinstance(arguments, dict):
+			print("\nArguments must be a JSON object.")
+			
+		print(f"\nExecuting MCP tool: {tool_name}")
+		print("\nTool arguments:")
+		print(json.dumps(arguments, indent=4))
 	
-	return tool_result
+		# Execute the requested tool through the MCP client.
+		result = await mcp_client.call_tool(tool_name, arguments)           # call_tool() executes selected tool on the MCPServer.
+		
+		# Check whether MCP reported an execution error
+		if result.is_error:
+			print("\nMCP tool execution failed.")
+			return {
+				"error": f"Tool '{tool_name}' execution failed."
+			}
+		
+		# Prefer structured output when available
+		if result.structured_content is not None:
+			tool_result = result.structured_content                         # `structured_content` is a structured representation of the tool's output, if available.
+		else:
+			# Otherwise, extract text from the MCP response.
+			tool_result = [
+				content.text
+				for content in result.content
+				if hasattr(content, "text")
+			]
+
+		print("\nMCP tool result:")
+		print(json.dumps(tool_result, indent=4, default=str))
+		
+		return tool_result
+
+	except json.JSONDecodeError:
+
+		print("\nInvalid JSON arguments received from OpenAI.")
+
+		return {
+			"error": "Invalid JSON arguments."
+		}
+
+	except ValueError as error:
+
+		print(f"\nInvalid tool arguments: {error}")
+
+		return {
+			"error": str(error)
+		}
+
+	except Exception as error:
+
+		print(f"\nUnexpected MCP execution error: {error}")
+
+		return {
+			"error": "Unexpected MCP tool execution failure."
+		}
 
 
-async def execute_function_calls(mcp_client, response):
+async def execute_function_calls(mcp_client, response, available_tools):
 	"""
 	Execute all function calls requested by OpenAI.
 	"""
@@ -124,7 +183,7 @@ async def execute_function_calls(mcp_client, response):
 			continue    
 		
 		# Execute the requested MCP Tool and collect the output
-		tool_result = await execute_mcp_tool(mcp_client, function_call)
+		tool_result = await execute_mcp_tool(mcp_client, function_call, available_tools)
 
 		# Prepare the result in OpenAI Responses API format.
 		tool_output = {"type": "function_call_output", "call_id": function_call.call_id, "output": json.dumps(tool_result, default=str)}
@@ -137,21 +196,29 @@ async def send_tool_outputs_to_openai(previous_response_id, tool_outputs, openai
 	"""
 	Send the outputs of executed tools back to OpenAI for further processing.
 	"""
-	openai_client = create_openai_client()
-	model = get_openai_model()
+	try:
+		openai_client = create_openai_client()
+		model = get_openai_model()
+	
+		print("\nSending MCP tool outputs back to OpenAI...")
+		
+		response = openai_client.responses.create(
+			model=model,
+			input=tool_outputs,  
+			tools=openai_tools,
+			previous_response_id=previous_response_id,  # Reference the previous response
+			instructions=SYSTEM_INSTRUCTIONS,
+			tool_choice="auto",		
+		)
+		
+		return response
 
-	print("\nSending MCP tool outputs back to OpenAI...")
+	except OpenAIError as error:
 	
-	response = openai_client.responses.create(
-		model=model,
-		input=tool_outputs,  
-		tools=openai_tools,
-		previous_response_id=previous_response_id,  # Reference the previous response
-		instructions=SYSTEM_INSTRUCTIONS,
-		tool_choice="auto",		
-	)
+		print(f"\nOpenAI API error while sending tool results: {error}")	
 	
-	return response
+	return None
+	
 
 def clean_response(text):
 	"""
@@ -172,6 +239,12 @@ async def main():
 		tools_result = await mcp_client.list_tools()
 		mcp_tools = tools_result.tools
 		print(f"\nDiscovered {len(mcp_tools)} tools:")
+
+		available_tools = {
+			tool.name for tool in mcp_tools
+		}
+		print("\nAvailable MCP tools:")
+		print(available_tools)
 	    
 		# 2. Convert MCP Tools to OpenAI Tool Definitions
 		openai_tools = convert_mcp_tools_to_openai_tools(mcp_tools)
@@ -184,6 +257,9 @@ async def main():
 		
 		# 4. Send question and tools to OpenAI
 		response = send_question_to_openai(question, openai_tools)
+		if response is None:
+			print("\nUnable to process your request. Please try again.")
+			return
 
 		# 5. Continue tool execution until OpenAI does not request any more tool calls
 		max_iterations = 5
@@ -192,19 +268,33 @@ async def main():
 			print(f"\nOrchestration round: {iteration + 1}")
 			
 			# Check whether Openai requested any tool calls
-			function_calls = [item for item in response.output if item.type == "function_call"]
+			if not hasattr(response, "output") or response.output is None:
+				print("\nInvalid response received from OpenAI.")
+				break
+
+			function_calls = [
+				item for item in response.output
+				if getattr(item, "type", None) == "function_call"
+			]
 			
 			# No more tool calls: display final response and exit
 			if not function_calls:
 				print("\nFinal Response:")
-				print(clean_response(response.output_text))
+				final_answer = getattr(response, "output_text", None)
+				if not final_answer:
+					print("\nOpenAI returned an empty final response.")
+					break
+				print(clean_response(final_answer))
 				return
 			
 			# Execute requested MCP tools.
-			tool_outputs = await execute_function_calls(mcp_client, response)
+			tool_outputs = await execute_function_calls(mcp_client, response, available_tools)
 			
 			# Send result back to OpenAI for further processing
 			response = await send_tool_outputs_to_openai(response.id, tool_outputs, openai_tools)
+			if response is None:
+				print("\nAgent orchestration stopped due to an OpenAI API error.")
+				break
 
 		print("\nMaximum orchestration iterations reached.")	
 
