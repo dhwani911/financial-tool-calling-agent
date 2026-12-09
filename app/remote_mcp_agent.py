@@ -1,5 +1,6 @@
 from openai import OpenAI, OpenAIError
-from app.openai_client import create_openai_client, get_openai_model
+from app.openai_client import create_openai_client, get_openai_model, load_environment_variables
+import os
 
 REMOTE_MCP_SERVER_URL = "https://developers.openai.com/mcp"
 
@@ -10,21 +11,38 @@ def create_remote_mcp_response(client: OpenAI, model: str, question: str):
 	
 	response = client.responses.create(
 		model=model,
-		tools=[
-			{
-				"type": "mcp",                                      # Tells OpenAI to use MCP Server's Tools
-				"server_label": "openai_docs",                      # Identifies the remote server
-				"server_description": (
-					"Search and read public OpenAI documentation."
-				),
-				"server_url": REMOTE_MCP_SERVER_URL,                # specifies the remote endpoints
-				"require_approval": "never"
-			}
-		],
+		tools=[build_remote_mcp_tool()],
 		input=question,
 	)
 	
 	return response
+
+def build_remote_mcp_tool():
+	"""
+	Build the remote MCP tool configuration.
+
+	If an OAuth access token is available,
+	include it in the authorization field.
+	"""
+	
+	load_environment_variables()
+	
+	tool_config = {
+		"type": "mcp",
+		"server_label": "openai_docs",
+		"server_description": (
+            "Search and read public OpenAI documentation."
+        ),
+		"server_url": REMOTE_MCP_SERVER_URL,                # specifies the remote endpoints
+		"require_approval": "never"
+	}
+	
+	access_token = os.getenv("REMOTE_MCP_ACCESS_TOKEN")       # Reads the optional access token
+	
+	if access_token and access_token.strip():
+		tool_config["authorization"] = access_token.strip()     # The OpenAI Responses API supports an `authorization` field in the MCP tool configuration.
+	
+	return tool_config
 
 def main():
 	print("Initializing OpenAI client...")
