@@ -6,10 +6,22 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from mcp.server import MCPServer
-from app.tools import calculate_roi as calculate_roi_function, calculate_profit as calculate_profit_function, calculate_compound_interest as calculate_compound_interest_function
+from mcp.server.auth.settings import AuthSettings
+from app.auth0_token_verifier import Auth0TokenVerifier
+from app.oauth_client import get_auth0_configuration
+from app.tools import calculate_roi as calculate_roi_function, calculate_profit as calculate_profit_function, \
+	calculate_compound_interest as calculate_compound_interest_function
+
+# Load Auth0 configuration
+auth0_config = get_auth0_configuration()
+
+# Configure MCP authentication settings
+auth_settings = AuthSettings(issuer_url=f"https://{auth0_config['domain'].removeprefix('https://').rstrip('/')}/",
+                             resource_server_url="http://127.0.0.1:8000", validate_token_resource=False)
 
 # Create an instance of the MCPServer
-mcp = MCPServer("Financial MCP Server")
+mcp = MCPServer(name="Financial MCP Server", token_verifier=Auth0TokenVerifier(), auth=auth_settings)
+
 
 # Expose the existing ROI calculation function as an MCP tool
 # Tool 1
@@ -26,6 +38,7 @@ def calculate_roi(investment: float, profit: float) -> float:
 	"""
 	return calculate_roi_function(investment, profit)
 
+
 # Tool 2
 @mcp.tool()
 def calculate_profit(revenue: float, cost: float) -> float:
@@ -39,6 +52,7 @@ def calculate_profit(revenue: float, cost: float) -> float:
 		Profit amount.
 	"""
 	return calculate_profit_function(revenue, cost)
+
 
 # Tool 3
 @mcp.tool()
@@ -58,8 +72,8 @@ def calculate_compound_interest(principal: float, annual_rate: float, years: flo
 
 # Resource: Financial Calculation Guide
 @mcp.resource(
-    "finance://calculation-guide",
-    mime_type="text/markdown"
+	"finance://calculation-guide",
+	mime_type="text/markdown"
 )
 def financial_calculation_guide() -> str:
 	"""Provide a guide for financial calculations."""
@@ -96,18 +110,19 @@ def financial_calculation_guide() -> str:
 	- ROI investment must be greater than zero.
 	"""
 
+
 # Prompt: Explain Financial Calculation
 @mcp.prompt()
 def explain_financial_result(
-    calculation_type: str,
-    result: str,
-    inputs: str,
+		calculation_type: str,
+		result: str,
+		inputs: str,
 ) -> str:
-    """
-    Generate instructions for explaining a financial calculation.
-    """
+	"""
+	Generate instructions for explaining a financial calculation.
+	"""
 
-    return f"""
+	return f"""
 You are a financial calculation assistant.
 
 Explain the following calculation in simple language.
